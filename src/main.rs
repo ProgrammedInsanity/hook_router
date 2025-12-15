@@ -48,8 +48,6 @@ fn main() {
         eprintln!("EXECUTING {entry_path:#?}");
 
         let child = Command::new(&entry_path)
-            .env("LC_ALL", "C")
-            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin")
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
