@@ -3,6 +3,7 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Command, Stdio, exit},
 };
 
@@ -10,21 +11,7 @@ fn is_executable(md: &fs::Metadata) -> bool {
     md.is_file() && (md.permissions().mode() & 0o111 != 0)
 }
 
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-
-    let mut input_buffer = vec![];
-    io::stdin().read_to_end(&mut input_buffer).unwrap();
-
-    let mut path_dir = env::current_exe().unwrap();
-    path_dir.pop();
-
-    let path_dir = path_dir
-        .join("qemu.d")
-        .join(&args[0]) // object
-        .join(&args[1]) // operation
-        .join(&args[2]); // sub_operation
-
+fn run_executables_in_dir(path_dir: &Path, args: &[String], input_buffer: &[u8]) {
     if !path_dir.is_dir() {
         return;
     }
@@ -48,7 +35,7 @@ fn main() {
         eprintln!("EXECUTING {entry_path:#?}");
 
         let child = Command::new(&entry_path)
-            .args(&args)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -62,11 +49,11 @@ fn main() {
                 .stdin
                 .as_ref()
                 .unwrap()
-                .write_all(&input_buffer)
+                .write_all(input_buffer)
                 .expect("Failed to write to stdin of child process");
         };
 
-        let output = child.wait_with_output().unwrap();
+        let output = child.wait_with_output().expect("Failed to wait on child");
 
         // The error box of virtual machine manager doesn't display them properly so let's just remove them.
         let stderr_child = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr)).to_string();
@@ -80,5 +67,86 @@ fn main() {
             eprintln!("\n----- END STDERR OF PROGRAM -----");
             exit(status_code);
         }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    println!("{args:#?}");
+
+    let mut input_buffer = vec![];
+    io::stdin().read_to_end(&mut input_buffer).unwrap();
+
+    let path_dir = Path::new(&args[0]).with_added_extension("d");
+
+    // args[1] // object
+    // args[2] // operation
+    // args[3] // sub_operation
+    // args[4] // shutoff reason
+
+    let mut all: Vec<[Option<&String>; 4]> = Vec::new();
+
+    for mask in 0..16 {
+        let args = [
+            if mask & 0b0001 != 0 {
+                Some(&args[1])
+            } else {
+                None
+            },
+            if mask & 0b0010 != 0 {
+                Some(&args[2])
+            } else {
+                None
+            },
+            if mask & 0b0100 != 0 {
+                Some(&args[3])
+            } else {
+                None
+            },
+            if mask & 0b1000 != 0 {
+                Some(&args[4])
+            } else {
+                None
+            },
+        ];
+
+        all.push(args);
+    }
+
+    'argument_combinations_loop: for argument_combinations in all {
+        let mut executables_dir = path_dir.clone();
+
+        let trailing_nones = argument_combinations
+            .iter()
+            .rev()
+            .take_while(|x| x.is_none())
+            .count();
+
+        for arg in &argument_combinations[..(4 - trailing_nones)] {
+            let arg = match arg {
+                Some(string) => string,
+                None => "*",
+            };
+
+            // Before 10.5.0 there was no shutoff reason provided and instead `-` was passed as the fourth argument.
+            // Startup hooks obviously also receive a `-`.
+            // We need to skip argument_combinations_loop since this case is already covered by
+            // - None or Some
+            // - None or Some
+            // - None or Some
+            // - None
+            if arg == "-" {
+                continue 'argument_combinations_loop;
+            }
+
+            executables_dir.push(arg);
+        }
+
+        // If we don't do this we will execute hooks that will already be executed by libvirt itself.
+        if trailing_nones == 4 {
+            executables_dir.push("*");
+        }
+
+        run_executables_in_dir(&executables_dir, &args, &input_buffer);
     }
 }
